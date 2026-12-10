@@ -1,0 +1,5 @@
+Billing and invoices
+
+Workspace admins can download invoices from Settings > Billing > Invoice history. Select the month and choose Download PDF.
+
+To update the billing email, open Settings > Billing > Billing contact. The new address receives future invoices.

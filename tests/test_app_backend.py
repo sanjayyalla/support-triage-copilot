@@ -1,0 +1,112 @@
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+from uuid import UUID
+
+from fastapi.testclient import TestClient
+from langchain_core.documents import Document
+from langchain_core.runnables import RunnableLambda
+
+from support_copilot import api, worker
+from support_copilot.answers import ModelAnswer, answer_question
+
+WORKSPACE = UUID("11111111-1111-4111-8111-111111111111")
+DOCUMENT = UUID("22222222-2222-4222-8222-222222222222")
+BASE = f"/workspaces/{WORKSPACE}"
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(api.app)
+        self.addCleanup(self.client.close)
+        self.addCleanup(api.app.dependency_overrides.clear)
+
+    def test_private_routes_require_sign_in_and_guest_is_optional(self):
+        self.assertEqual(self.client.get("/health/live").status_code, 200)
+        self.assertEqual(self.client.get(f"{BASE}/documents").status_code, 401)
+        with patch.dict(os.environ, {name: "test" for name in
+                        ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY")}):
+            with patch.dict(os.environ, {"DEMO_WORKSPACE_ID": ""}):
+                self.assertEqual(self.client.post("/demo/questions", json={"question": "billing"}).status_code, 404)
+
+    def test_oversize_multipart_is_rejected_before_reading_the_upload(self):
+        response = self.client.post(f"{BASE}/documents", content=b"", headers={"Content-Length": "999999999"})
+        self.assertEqual(response.status_code, 413)
+
+    def test_cross_workspace_download_does_not_sign_storage_url(self):
+        api.app.dependency_overrides[api.require_user] = lambda: api.User("user-id", MagicMock())
+        with patch.object(api, "document_for_user", return_value=None), patch.object(api, "service_client") as service:
+            result = self.client.get(f"{BASE}/documents/{DOCUMENT}/download")
+            self.assertEqual(result.status_code, 404)
+            service.assert_not_called()
+
+    def test_upload_stores_file_and_queues_without_loading_embeddings(self):
+        api.app.dependency_overrides[api.require_user] = lambda: api.User("user-id", MagicMock())
+        service = MagicMock()
+        storage = service.storage.from_.return_value
+        service.table.return_value.update.return_value.eq.return_value.eq.return_value.execute.return_value.data = [
+            {"id": str(DOCUMENT)}
+        ]
+        reserved = [{"id": str(DOCUMENT), "object_path": "scope/id/original.txt"}]
+        with patch.object(api, "workspace_role", return_value="member"), patch.object(api, "budget"), \
+                patch.object(api, "rpc", return_value=reserved), patch.object(api, "service_client", return_value=service):
+            result = self.client.post(f"{BASE}/documents", files={"file": ("billing.txt", b"Invoice instructions")})
+        self.assertEqual(result.status_code, 202, result.text)
+        self.assertEqual(result.json()["status"], "queued")
+        storage.upload.assert_called_once_with("scope/id/original.txt", b"Invoice instructions", {"content-type": "text/plain"})
+
+    def test_public_demo_never_calls_gemini_or_uses_a_supplied_document_id(self):
+        match = Document(page_content="Invoices live under Billing.", metadata={
+            "source": "billing.txt", "page": None, "document_id": str(DOCUMENT),
+        })
+        credentials = {name: "test" for name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY")}
+        service = MagicMock()
+        service.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
+            {"id": str(WORKSPACE)}
+        ]
+        with patch.dict(os.environ, credentials | {"DEMO_WORKSPACE_ID": str(WORKSPACE)}), \
+                patch.object(api, "service_client", return_value=service), patch.object(api, "budget"), \
+                patch.object(api, "search", return_value=[match]) as search, patch.object(api, "create_answer_chain") as chain:
+            response = self.client.post("/demo/questions", json={
+                "question": "Where are invoices?", "generate": True, "document_id": str(DOCUMENT), "limit": 10,
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        search.assert_called_once_with(service, str(WORKSPACE), "Where are invoices?", None, "hybrid", 5)
+        chain.assert_not_called()
+
+
+class WorkerTests(unittest.TestCase):
+    def test_job_indexes_bytes_and_acknowledges_with_the_lease_token(self):
+        client = MagicMock()
+        client.storage.from_.return_value.download.return_value = b"Reset passwords from account settings."
+        model = MagicMock()
+        model.embed_documents.return_value = [[1.0] * 384]
+        job = {"id": str(DOCUMENT), "job_token": "lease", "status": "processing", "filename": "account.txt",
+               "object_path": "scope/id/original.txt", "attempts": 2}
+        with patch.object(worker, "rpc", return_value=True) as rpc, patch.object(worker, "embeddings", return_value=model):
+            worker.process_job(client, job)
+        rpc.assert_called_once()
+        self.assertEqual(rpc.call_args.args[1], "support_finish_index")
+        self.assertEqual(rpc.call_args.kwargs["p_token"], "lease")
+        self.assertIn("Reset passwords", rpc.call_args.kwargs["p_chunks"][0]["content"])
+
+    def test_unreadable_file_fails_without_retry(self):
+        client = MagicMock()
+        client.storage.from_.return_value.download.return_value = b""
+        job = {"id": str(DOCUMENT), "job_token": "lease", "status": "processing", "filename": "account.txt",
+               "object_path": "path", "attempts": 1}
+        with patch.object(worker, "rpc", return_value=True) as rpc:
+            worker.process_job(client, job)
+        rpc.assert_called_once_with(client, "support_fail_job", p_error="unreadable_document", p_retry=False,
+                                    p_document=str(DOCUMENT), p_token="lease")
+
+
+class AnswerTests(unittest.TestCase):
+    def test_citation_resolves_to_the_real_page_and_invalid_reference_hands_off(self):
+        match = Document(page_content="Invoices live under Billing.", metadata={
+            "source": "manual.pdf", "page": 3, "document_id": str(DOCUMENT),
+        })
+        valid = RunnableLambda(lambda _: {"parsed": ModelAnswer(answer="Open Billing.", source_ids=[1])})
+        invalid = RunnableLambda(lambda _: {"parsed": ModelAnswer(answer="Open Billing.", source_ids=[9])})
+        self.assertEqual(answer_question("Where?", [match], valid).citations[0].page, 4)
+        self.assertIsNotNone(answer_question("Where?", [match], invalid).handoff)

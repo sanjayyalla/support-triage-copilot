@@ -1,0 +1,5 @@
+Account access
+
+To reset your password, select Forgot password on the sign-in page. Enter the email you use for your workspace. The reset link expires after 30 minutes.
+
+If the reset email does not arrive, check your spam folder and verify that you entered your workspace email before requesting another link.

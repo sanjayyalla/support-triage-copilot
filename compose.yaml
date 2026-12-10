@@ -1,0 +1,36 @@
+services:
+  api:
+    image: support-triage-copilot:local
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - model-cache:/model-cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/live', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  worker:
+    image: support-triage-copilot:local
+    pull_policy: never
+    command: ["python", "-m", "support_copilot.worker"]
+    env_file: .env
+    volumes:
+      - model-cache:/model-cache
+    depends_on:
+      - api
+  ui:
+    image: support-triage-copilot:local
+    pull_policy: never
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.headless=true"]
+    environment:
+      COPILOT_API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      - api
+
+volumes:
+  model-cache:

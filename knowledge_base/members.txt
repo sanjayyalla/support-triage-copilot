@@ -1,0 +1,5 @@
+Workspace members
+
+Workspace admins can invite a teammate from Settings > Members. Select Invite member, enter their email, and choose a role.
+
+Pending invitations expire after seven days. An admin can resend an invitation from the Members page.
