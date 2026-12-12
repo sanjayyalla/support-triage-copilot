@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 from threading import Event
+from time import monotonic
 
 from dotenv import load_dotenv
 from supabase import Client
@@ -45,8 +46,17 @@ def process_job(client: Client, job: dict) -> None:
 
 def run_worker(stop: Event) -> None:
     client = service_client()
+    next_expiry_check = 0.0
     logger.info("worker_started")
     while not stop.is_set():
+        if monotonic() >= next_expiry_check:
+            next_expiry_check = monotonic() + 60
+            try:
+                queued = rpc(client, "support_queue_expired_documents")
+                if queued:
+                    logger.info("expired_documents_queued count=%s", queued)
+            except Exception as error:
+                logger.warning("document_expiry_check_failed error=%s", type(error).__name__)
         try:
             jobs = rpc(client, "support_claim_job")
             if jobs:

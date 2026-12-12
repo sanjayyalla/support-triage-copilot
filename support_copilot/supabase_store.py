@@ -10,7 +10,7 @@ from support_copilot.embeddings import LocalEmbeddings
 
 BUCKET_NAME = "support-documents"
 DOCUMENTS = "support_documents"
-DOCUMENT_FIELDS = "id,workspace_id,filename,size_bytes,status,chunk_count,error_code,created_at"
+DOCUMENT_FIELDS = "id,workspace_id,filename,size_bytes,status,chunk_count,error_code,created_at,expires_at"
 
 
 def rpc(client: Client, name: str, **parameters):

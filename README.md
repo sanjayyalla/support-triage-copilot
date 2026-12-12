@@ -19,7 +19,7 @@ flowchart LR
 
 ## Set up Supabase when you're ready
 
-1. Create a project on the Supabase Free plan. Run the [schema migration](migrations/001_document_library.sql) once in its SQL Editor. It targets a fresh project. The old single-workspace demo schema used some of the same table names. Use a fresh project if you previously applied it.
+1. Create a project on the Supabase Free plan. Apply the [library migration](migrations/001_document_library.sql), then the [retention migration](migrations/002_document_retention.sql) in its SQL Editor. For a project that already has the current library schema, apply only the retention migration.
 2. Configure the [email authentication settings](#configure-sign-up-and-password-reset) for self-service accounts. For an invite-only pilot, disable public sign-ups and create confirmed accounts under **Authentication → Users**. Workspace owners can share one-use workspace invitations with confirmed users.
 3. Copy `.env.example` to `.env`. Set the project URL, publishable key, and server-side secret key. For generated answers, also set `GOOGLE_API_KEY`. The UI needs only `COPILOT_API_URL`. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
 4. Start the app, sign in, and create a workspace. Upload one of the sample files in `knowledge_base/`. Wait for the worker to process it, then refresh document status. When it is **Ready**, ask a question and open **View sources**.
@@ -77,6 +77,16 @@ where id = '<sample workspace UUID>';
 ```
 
 Set `DEMO_WORKSPACE_ID` to that ID on the API server and restart it. The guest endpoint can search that workspace only. It performs passage retrieval without using the Gemini key. Use a separate private workspace for uploads and team testing.
+
+### Document retention
+
+New private uploads expire seven days after upload. Expired documents disappear from the library and search. The worker checks for expired documents about once per minute while running, removes originals from Supabase Storage, and deletes the metadata and indexed passages. If the worker is asleep, it picks up cleanup when it resumes. Existing uploads and public sample documents keep their original retention.
+
+### Public preview and hosting
+
+The [GitHub Pages preview](https://sanjayyalla.github.io/support-triage-copilot/) searches bundled excerpts in the browser and shows their sources. It works independently of Streamlit and Supabase. Share it alongside the [full app](https://support-triage-copilot.streamlit.app/) so viewers can see the demo while the free services are asleep.
+
+To host the preview on a fork, set **Settings → Pages → Deploy from a branch** to `main` and `/docs`. The full app can hibernate on Streamlit Community Cloud after inactivity. Supabase Free can also pause. To remove both inactivity limits from the full app, run the app and worker on an always-running host and use a Supabase plan without inactivity pausing. [Streamlit hibernation](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#app-hibernation) · [Supabase project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
 
 ## Read the code in this order
 

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support Triage Copilot · Sample preview</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400&family=Roboto+Mono:wght@400&display=swap" rel="stylesheet">
+  <link href="./workspace.css" rel="stylesheet">
+  <script src="./search.js" defer></script>
+</head>
+<body class="preview">
+  <header class="topbar">
+    <a class="brand" href="./">Support Triage Copilot</a>
+    <nav aria-label="Project links">
+      <a href="https://support-triage-copilot.streamlit.app/">Open full app</a>
+      <a href="https://github.com/sanjayyalla/support-triage-copilot">GitHub</a>
+    </nav>
+  </header>
+  <main class="workspace">
+    <section class="card" aria-labelledby="search-title">
+      <div class="card-header"><h1 class="card-title" id="search-title">Answer with evidence</h1></div>
+      <div class="qa-controls">
+        <p class="workspace-note">Keyword search over bundled sample passages.</p>
+        <form class="search-row" id="search">
+          <input type="search" id="question" aria-label="Ask a support question" placeholder="Ask a support question…" maxlength="1000" required>
+          <button class="btn-primary" type="submit">Search samples</button>
+        </form>
+        <div class="quick-prompts">
+          <button type="button" data-question="Where can I download an invoice?">Download an invoice</button>
+          <button type="button" data-question="What is LibreOffice’s native file format?">LibreOffice file format</button>
+        </div>
+      </div>
+      <div class="qa-body">
+        <p id="result-status" role="status">Ask a question or try a sample above.</p>
+        <div id="results"></div>
+      </div>
+    </section>
+    <aside class="card" aria-labelledby="library-title">
+      <div class="card-header"><h2 class="card-title" id="library-title">Document library</h2></div>
+      <div class="library-body">
+        <p class="workspace-note">Public samples</p>
+        <div class="file-row"><span class="file-name"><span class="file-badge pdf">PDF</span>Introducing LibreOffice</span></div>
+        <div class="file-row"><span class="file-name"><span class="file-badge">TXT</span>account.txt</span></div>
+        <div class="file-row"><span class="file-name"><span class="file-badge">TXT</span>billing.txt</span></div>
+        <div class="file-row"><span class="file-name"><span class="file-badge">TXT</span>members.txt</span></div>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>

@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && install -d -o copilot -g copilot /model-cache
 COPY support_copilot support_copilot
 COPY .streamlit/config.toml .streamlit/config.toml
+COPY docs/workspace.css docs/workspace.css
 COPY app.py .
 USER copilot
 EXPOSE 8000 8501

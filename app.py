@@ -1,12 +1,18 @@
 import os
 import time
+from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
 
 import httpx
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
+PREVIEW_URL = "https://sanjayyalla.github.io/support-triage-copilot/"
+STYLES = Path(__file__).parent / "docs" / "workspace.css"
 EXAMPLES = ("Where can I download an invoice?", "How do I reset my password?")
+SAMPLE_FILES = ("GS5001-IntroducingLibreOffice.pdf", "account.txt", "billing.txt", "members.txt")
 STATUS_LABELS = {
     "uploading": "Uploading",
     "queued": "Queued",
@@ -191,10 +197,9 @@ def select_workspace(client: httpx.Client) -> tuple[str, str] | None:
 
 
 def render_documents(client: httpx.Client, base: str, owner: bool) -> list[dict]:
-    st.subheader("Documents")
     with st.form("upload", clear_on_submit=True):
         file = st.file_uploader("Upload a PDF or TXT file", type=["pdf", "txt"])
-        st.caption("Up to 10 MB. PDFs need selectable text.")
+        st.caption("Private uploads expire after 7 days. Up to 10 MB. PDFs need selectable text.")
         submitted = st.form_submit_button("Upload and queue", type="primary")
     if submitted:
         if file is None:
@@ -221,32 +226,34 @@ def render_documents(client: httpx.Client, base: str, owner: bool) -> list[dict]
         doc_id = document["id"]
         status = document["status"]
         path = f"{base}/documents/{doc_id}"
-        with st.container(border=True):
-            st.text(document["filename"])
-            count = document["chunk_count"]
-            st.caption(f"{STATUS_LABELS[status]} · {count} passages")
+        expires_at = document.get("expires_at")
+        expiry = (
+            "Expires " + datetime.fromisoformat(expires_at).astimezone(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+            if expires_at else "No expiry"
+        )
+        render_file_row(document["filename"], f"{STATUS_LABELS[status]} · {document['chunk_count']} passages · {expiry}")
+        with st.expander(f"Manage {document['filename']}"):
             if status in {"failed", "delete_failed"}:
                 st.caption(
                     FAILURE_LABELS.get(
                         document["error_code"], "Try again, or check the worker logs."
                     )
                 )
-            download, retry, delete = st.columns(3)
-            if status == "ready" and download.button(
+            if status == "ready" and st.button(
                 "Get file link", key=f"download-{doc_id}"
             ):
                 if link := request(client, "GET", f"{path}/download"):
-                    download.link_button("Download original", link.json()["url"])
+                    st.link_button("Download original", link.json()["url"])
             if status == "failed" and document["error_code"] not in {
                 "upload_failed",
                 "unreadable_document",
             }:
-                if retry.button("Retry indexing", key=f"retry-{doc_id}") and request(
+                if st.button("Retry indexing", key=f"retry-{doc_id}") and request(
                     client, "POST", f"{path}/retry"
                 ):
                     st.rerun()
             if status not in {"uploading", "deleting"}:
-                if delete.button("Delete", key=f"delete-{doc_id}") and request(
+                if st.button("Delete", key=f"delete-{doc_id}") and request(
                     client, "DELETE", path
                 ):
                     st.session_state.history = []
@@ -262,17 +269,27 @@ def render_documents(client: httpx.Client, base: str, owner: bool) -> list[dict]
     return documents
 
 
+def render_file_row(filename: str, metadata: str) -> None:
+    pdf = filename.lower().endswith(".pdf")
+    badge = '<span class="file-badge pdf">PDF</span>' if pdf else '<span class="file-badge">TXT</span>'
+    st.html(
+        f'<div class="file-row"><span class="file-name">{badge}{escape(filename)}</span>'
+        f'<span class="file-meta">{escape(metadata)}</span></div>'
+    )
+
+
 def display_reply(reply: dict) -> None:
     st.text(reply["answer"])
     if reply["citations"]:
-        with st.expander(f"View sources ({len(reply['citations'])})"):
+        with st.expander(f"View sources ({len(reply['citations'])})", expanded=True):
             for citation in reply["citations"]:
                 label = citation["filename"]
                 if citation["page"] is not None:
                     label += f" · PDF page {citation['page']}"
-                with st.container(border=True):
-                    st.text(label)
-                    st.text(citation["excerpt"])
+                st.html(
+                    f'<article class="excerpt-window"><h3 class="excerpt-bar">{escape(label)}</h3>'
+                    f'<p class="excerpt-code">{escape(citation["excerpt"])}</p></article>'
+                )
     if reply["handoff"]:
         with st.expander("Review draft handoff", expanded=True):
             st.code(reply["handoff"], language=None)
@@ -281,100 +298,105 @@ def display_reply(reply: dict) -> None:
 def render_chat(
     client: httpx.Client, path: str, documents: list[dict] | None = None
 ) -> None:
-    st.subheader("Ask the knowledge base")
+    with st.container(key="qa_title"):
+        st.header("Answer with evidence", anchor="qa")
     selected = None
     generate = False
-    if documents is None:
-        st.caption(
-            "Public sample library · Search passages or sign in to manage your documents."
+    with st.container(key="qa_controls"):
+        with st.form("ask", clear_on_submit=True):
+            field, button = st.columns([4, 1], vertical_alignment="bottom")
+            question = field.text_input(
+                "Ask a support question", placeholder="Ask a support question across your documents…",
+                max_chars=1000, label_visibility="collapsed",
+            ).strip()
+            submitted = button.form_submit_button("Ask copilot", type="primary", width="stretch")
+        mode = st.radio(
+            "Search method", ["hybrid", "vector"], horizontal=True,
+            format_func=lambda value: "Hybrid" if value == "hybrid" else "Vector only",
         )
-    else:
-        ready = {
-            doc["id"]: doc["filename"] for doc in documents if doc["status"] == "ready"
-        }
-        selected = st.selectbox(
-            "Search in",
-            [None, *ready],
-            format_func=lambda key: ready[key] if key else "All ready documents",
-        )
-        generate = st.toggle(
-            "Generate an answer with Gemini",
-            help="Sends your question and matching excerpts to Gemini.",
-        )
-    mode = st.radio(
-        "Search method",
-        ["hybrid", "vector"],
-        horizontal=True,
-        format_func=lambda value: "Hybrid" if value == "hybrid" else "Vector only",
-    )
-    if st.button("Clear conversation"):
-        st.session_state.history = []
+        if documents is not None:
+            ready = {doc["id"]: doc["filename"] for doc in documents if doc["status"] == "ready"}
+            with st.expander("Search options"):
+                selected = st.selectbox(
+                    "Search in", [None, *ready],
+                    format_func=lambda key: ready[key] if key else "All ready documents",
+                )
+                generate = st.toggle(
+                    "Generate an answer with Gemini",
+                    help="Sends your question and matching excerpts to Gemini.",
+                )
+        if not submitted:
+            question = ""
+        if documents is None:
+            for column, example in zip(st.columns(2), EXAMPLES, strict=True):
+                if column.button(example):
+                    question = example
+        if st.session_state.history and st.button("Clear conversation"):
+            st.session_state.history = []
 
-    example = None
-    if documents is None and not st.session_state.history:
-        for column, question in zip(st.columns(2), EXAMPLES):
-            if column.button(question):
-                example = question
-
-    for question, reply in st.session_state.history:
-        with st.chat_message("user"):
-            st.text(question)
-        with st.chat_message("assistant"):
-            display_reply(reply)
-
-    question = (
-        st.chat_input("Ask about the documents", max_chars=1000) or example or ""
-    ).strip()
-    if not question:
-        return
-    with st.chat_message("user"):
-        st.text(question)
-    with st.chat_message("assistant"), st.spinner("Searching documents…"):
-        answer = request(
-            client,
-            "POST",
-            path,
-            json={
-                "question": question,
-                "mode": mode,
-                "generate": generate,
-                "document_id": selected,
-            },
-        )
-        if answer is not None:
-            reply = answer.json()
-            st.session_state.history.append((question, reply))
-            display_reply(reply)
+    with st.container(key="qa_body"):
+        if question:
+            with st.spinner("Searching documents…"):
+                answer = request(
+                    client, "POST", path,
+                    json={"question": question, "mode": mode, "generate": generate, "document_id": selected},
+                )
+            if answer is not None:
+                st.session_state.history.append((question, answer.json()))
+        if not st.session_state.history and not question:
+            st.caption("Ask a question to see matching passages and their sources.")
+        for previous_question, reply in reversed(st.session_state.history):
+            with st.container(border=True):
+                st.text(previous_question)
+                display_reply(reply)
 
 
 def main(api_base_url: str | None = None) -> None:
     st.set_page_config(
         page_title="Support Triage Copilot", page_icon=":material/forum:", layout="wide"
     )
-    st.title("Support Triage Copilot")
-    st.caption("Search support documents and trace each answer back to its source.")
+    st.html(
+        '<style>@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700'
+        '&family=Newsreader:opsz,wght@6..72,400&family=Roboto+Mono:wght@400&display=swap");'
+        + STYLES.read_text(encoding="utf-8") + "</style>"
+    )
+    st.html(
+        '<header class="topbar"><a class="brand" href="#qa">Support Triage Copilot</a>'
+        '<nav aria-label="Workspace navigation"><a href="#qa">Q&amp;A</a>'
+        '<a href="#document-library">Document library</a></nav></header>'
+    )
     st.session_state.setdefault("history", [])
     st.session_state.setdefault("session", None)
 
     with httpx.Client(base_url=api_base_url or api_url(), timeout=90) as client:
         signed_in = render_account(client)
-        if not signed_in:
-            render_chat(client, "/demo/questions")
-            return
-        workspace = select_workspace(client)
-        if workspace is None:
+        workspace = select_workspace(client) if signed_in else None
+        if signed_in and workspace is None:
             st.info("Create or join a workspace from the sidebar.")
             return
-        workspace_id, role = workspace
-        if st.session_state.get("active_workspace") != workspace_id:
-            st.session_state.active_workspace = workspace_id
-            st.session_state.history = []
-        base = f"/workspaces/{workspace_id}"
-        chat, library = st.columns([3, 2], gap="large")
-        with library:
-            documents = render_documents(client, base, owner=role == "owner")
-        with chat:
-            render_chat(client, f"{base}/questions", documents)
+        base = "/demo"
+        if workspace:
+            workspace_id, role = workspace
+            if st.session_state.get("active_workspace") != workspace_id:
+                st.session_state.active_workspace = workspace_id
+                st.session_state.history = []
+            base = f"/workspaces/{workspace_id}"
+        with st.container(key="workspace"):
+            chat, library = st.columns([1.45, 1], gap="medium")
+            with library, st.container(key="library", border=True):
+                with st.container(key="library_title"):
+                    st.header("Document library", anchor="document-library")
+                with st.container(key="library_body"):
+                    documents = None
+                    if workspace:
+                        documents = render_documents(client, base, owner=role == "owner")
+                    else:
+                        st.caption("Public samples")
+                        for filename in SAMPLE_FILES:
+                            render_file_row(filename, "Permanent")
+                        st.link_button("Open lightweight preview", PREVIEW_URL)
+            with chat, st.container(key="qa", border=True):
+                render_chat(client, f"{base}/questions", documents)
 
 
 if __name__ == "__main__":

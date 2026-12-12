@@ -85,3 +85,53 @@ begin
 end;
 $$;
 reset role;
+
+insert into support_documents (workspace_id, filename, object_path, size_bytes, status)
+values (current_setting('support_test.workspace')::uuid, 'previous.txt', 'previous.txt', 1, 'ready');
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', false);
+do $$
+declare upload support_documents;
+begin
+  select * into upload from support_reserve_document(current_setting('support_test.workspace')::uuid, 'temporary.txt', 1, '.txt');
+  if upload.expires_at is distinct from now() + interval '168 hours' then
+    raise exception 'New private upload must expire in seven days';
+  end if;
+  if has_function_privilege('authenticated', 'public.support_queue_expired_documents()', 'execute') then
+    raise exception 'Users can enqueue expired documents';
+  end if;
+end;
+$$;
+reset role;
+
+update support_documents set expires_at = now() - interval '1 second', status = 'ready'
+where filename = 'temporary.txt';
+set role authenticated;
+do $$
+begin
+  if exists (select 1 from support_documents where filename = 'temporary.txt') then
+    raise exception 'Expired uploads remain visible';
+  end if;
+  if not exists (select 1 from support_documents where filename = 'previous.txt') then
+    raise exception 'Existing upload was hidden';
+  end if;
+end;
+$$;
+reset role;
+
+set role service_role;
+do $$
+declare job support_documents;
+begin
+  if support_queue_expired_documents() <> 1 or support_queue_expired_documents() <> 0 then
+    raise exception 'Expiry scan failed to enqueue the upload once';
+  end if;
+  select * into job from support_claim_job();
+  if job.filename is distinct from 'temporary.txt' or job.status is distinct from 'deleting'
+    or not support_finish_delete(job.id, job.job_token) then
+    raise exception 'Expired upload did not use the delete queue';
+  end if;
+end;
+$$;
+reset role;
