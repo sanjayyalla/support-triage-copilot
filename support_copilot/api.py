@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from postgrest.exceptions import APIError
@@ -28,11 +28,30 @@ logger = logging.getLogger("uvicorn.error.copilot")
 app = FastAPI(title="Support Triage Copilot", version="2.0.0")
 bearer = HTTPBearer(auto_error=False)
 NO_ACCESS = "Workspace or document not found."
+Email = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+NewPassword = Annotated[str, Field(min_length=8, max_length=72)]
+EmailCode = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{6,10}$")]
 
 
 class LoginRequest(BaseModel):
-    email: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+    email: Email
     password: str = Field(min_length=1, max_length=256)
+
+
+class EmailRequest(BaseModel):
+    email: Email
+
+
+class SignUpRequest(EmailRequest):
+    password: NewPassword
+
+
+class ConfirmEmailRequest(EmailRequest):
+    code: EmailCode
+
+
+class ResetPasswordRequest(ConfirmEmailRequest):
+    password: NewPassword
 
 
 class RefreshRequest(BaseModel):
@@ -102,12 +121,19 @@ def client_fingerprint(request: Request) -> str:
     return sha256(host.encode()).hexdigest()
 
 
+def email_auth_budget(action: str, request: Request, email: str, limit: int) -> None:
+    # Streamlit shares a loopback address. Cap total traffic and individual addresses.
+    budget(f"auth:{action}:{client_fingerprint(request)}", 60)
+    email_hash = sha256(email.casefold().encode()).hexdigest()
+    budget(f"auth:{action}:email:{email_hash}", limit)
+
+
 def validate_request_size(request: Request) -> JSONResponse | None:
     if request.method != "POST":
         return None
     path = request.url.path.rstrip("/")
     upload_path = path.endswith("/documents")
-    json_path = path.endswith("/questions") or path in {"/auth/login", "/auth/refresh", "/workspaces", "/workspaces/join"}
+    json_path = path.startswith("/auth/") or path.endswith("/questions") or path in {"/workspaces", "/workspaces/join"}
     if not (upload_path or json_path):
         return None
     length = request.headers.get("content-length", "")
@@ -136,6 +162,10 @@ async def log_request(request: Request, call_next):
 
 @app.exception_handler(AuthApiError)
 async def auth_error(_: Request, error: AuthApiError) -> JSONResponse:
+    if error.code == "weak_password":
+        return JSONResponse({"detail": "Choose a stronger password that meets the project’s password policy."}, status_code=400)
+    if error.code == "email_address_invalid":
+        return JSONResponse({"detail": "Enter a valid email address."}, status_code=400)
     if error.status == 429:
         return JSONResponse({"detail": "Too many sign-in attempts. Try again later."}, status_code=429)
     if error.status and error.status >= 500:
@@ -177,8 +207,59 @@ def session_tokens(session) -> dict:
 
 @public.post("/auth/login")
 def login(body: LoginRequest, request: Request) -> dict:
-    budget(f"login:{client_fingerprint(request)}", 10)
+    email_auth_budget("login", request, body.email, 10)
     return session_tokens(public_client().auth.sign_in_with_password(body.model_dump()).session)
+
+
+@public.post("/auth/signup", status_code=204)
+def sign_up(body: SignUpRequest, request: Request) -> Response:
+    email_auth_budget("signup", request, body.email, 3)
+    try:
+        public_client().auth.sign_up(body.model_dump())
+    except AuthApiError as error:
+        if error.code == "signup_disabled":
+            raise HTTPException(403, "New account registration is currently closed.") from error
+        if error.code not in {"user_already_exists", "email_exists", "email_address_not_authorized", "over_email_send_rate_limit"}:
+            raise
+    return Response(status_code=204)
+
+
+@public.post("/auth/confirm", status_code=204)
+def confirm_email(body: ConfirmEmailRequest, request: Request) -> Response:
+    email_auth_budget("confirm", request, body.email, 8)
+    verify_email_code(public_client(), body, "email")
+    return Response(status_code=204)
+
+
+@public.post("/auth/recovery", status_code=204)
+def send_recovery_code(body: EmailRequest, request: Request) -> Response:
+    email_auth_budget("recovery", request, body.email, 3)
+    try:
+        public_client().auth.reset_password_for_email(body.email)
+    except AuthApiError as error:
+        if error.code not in {"user_not_found", "email_address_not_authorized", "over_email_send_rate_limit"}:
+            raise
+    return Response(status_code=204)
+
+
+def verify_email_code(client: Client, body: ConfirmEmailRequest, kind: Literal["email", "recovery"]) -> None:
+    try:
+        result = client.auth.verify_otp({"email": body.email, "token": body.code, "type": kind})
+    except AuthApiError as error:
+        if error.status in {400, 401, 403, 404, 422}:
+            raise HTTPException(400, "That code is invalid or expired. Request a new code and try again.") from error
+        raise
+    if result.session is None:
+        raise HTTPException(400, "That code is invalid or expired. Request a new code and try again.")
+
+
+@public.post("/auth/recovery/complete", status_code=204)
+def reset_password(body: ResetPasswordRequest, request: Request) -> Response:
+    email_auth_budget("reset", request, body.email, 8)
+    client = public_client()
+    verify_email_code(client, body, "recovery")
+    client.auth.update_user({"password": body.password})
+    return Response(status_code=204)
 
 
 @public.post("/auth/refresh")

@@ -20,7 +20,7 @@ flowchart LR
 ## Set up Supabase when you're ready
 
 1. Create a project on the Supabase Free plan. Run the [schema migration](migrations/001_document_library.sql) once in its SQL Editor. It targets a fresh project. The old single-workspace demo schema used some of the same table names. Use a fresh project if you previously applied it.
-2. In **Authentication → Users**, create confirmed users for the demo group. Disable public sign-ups if you want an invite-only pilot. Users can create workspaces after signing in. Workspace owners can then share one-use invitation codes with other confirmed users.
+2. Configure the [email authentication settings](#configure-sign-up-and-password-reset) for self-service accounts. For an invite-only pilot, disable public sign-ups and create confirmed accounts under **Authentication → Users**. Workspace owners can share one-use workspace invitations with confirmed users.
 3. Copy `.env.example` to `.env`. Set the project URL, publishable key, and server-side secret key. For generated answers, also set `GOOGLE_API_KEY`. The UI needs only `COPILOT_API_URL`. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
 4. Start the app, sign in, and create a workspace. Upload one of the sample files in `knowledge_base/`. Wait for the worker to process it, then refresh document status. When it is **Ready**, ask a question and open **View sources**.
 
@@ -47,6 +47,25 @@ Start these commands in separate PowerShell windows in the project folder.
 ```
 
 FastEmbed downloads its model on first use. The model cache is local. The library's originals, chunks, embeddings, and indexing state live in Supabase.
+
+### Configure sign-up and password reset
+
+1. In Supabase **Authentication → Sign In / Providers**, enable the email provider, **Allow new users to sign up**, and **Confirm email**.
+2. In **Authentication → Email**, edit **Confirm signup** and **Reset password**. Use the following HTML in the respective message bodies so users can enter a one-time code in the app. [Supabase email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
+
+   ```html
+   <h2>Verify your Support Triage Copilot account</h2>
+   <p>Enter this code on the Sign up screen: <strong>{{ .Token }}</strong></p>
+   ```
+
+   ```html
+   <h2>Reset your Support Triage Copilot password</h2>
+   <p>Enter this code on the Forgot password screen: <strong>{{ .Token }}</strong></p>
+   <p>If you did not request a reset, you can ignore this email.</p>
+   ```
+
+3. For public email delivery, configure an SMTP provider in the same section. Supabase’s built-in email sender only delivers to the project team, and its shared limit applies to both flows. Custom SMTP is supported on Supabase Free. [Supabase SMTP setup](https://supabase.com/docs/guides/auth/auth-smtp)
+4. In Streamlit, select **Sign up**, verify the email code, then choose **Sign in**. To test recovery, select **Forgot password**, enter the emailed code and a new password, then sign in with the new password.
 
 ### Enable the public portfolio demo
 

@@ -86,9 +86,14 @@ def render_account(client: httpx.Client) -> bool:
             client.headers["Authorization"] = f"Bearer {state.session['access_token']}"
             return True
 
+        action = st.radio("Account", ["Sign in", "Sign up", "Forgot password"], horizontal=True)
+        if action != "Sign in":
+            render_email_flow(client, recovery=action == "Forgot password")
+            return False
+
         with st.form("sign_in", clear_on_submit=True):
-            email = st.text_input("Email")
-            password = st.text_input("Password", type="password")
+            email = st.text_input("Email", autocomplete="email", max_chars=254)
+            password = st.text_input("Password", type="password", autocomplete="current-password", max_chars=256)
             signed_in = st.form_submit_button("Sign in", type="primary")
         if signed_in:
             if not email or not password:
@@ -103,6 +108,59 @@ def render_account(client: httpx.Client) -> bool:
                 state.history = []
                 st.rerun()
         return False
+
+
+def render_email_flow(client: httpx.Client, *, recovery: bool) -> None:
+    state = st.session_state
+    flow = "recovery" if recovery else "signup"
+    email_key = f"{flow}_email"
+    pending_email = state.get(email_key)
+    if not pending_email:
+        with st.form(f"start_{flow}", clear_on_submit=True):
+            email = st.text_input("Email", autocomplete="email", max_chars=254).strip()
+            payload = {"email": email}
+            if not recovery:
+                payload["password"] = st.text_input(
+                    "Password", type="password", autocomplete="new-password", max_chars=72,
+                    help="Use at least 8 characters.",
+                )
+            send = st.form_submit_button("Send reset code" if recovery else "Create account", type="primary")
+            have_code = st.form_submit_button("I already have a code")
+            if have_code:
+                if email:
+                    state[email_key] = email
+                    st.rerun()
+                st.warning("Enter the email address that received the code.")
+            if send:
+                if not email or (not recovery and len(payload["password"]) < 8):
+                    st.warning("Enter your email." if recovery else "Enter your email and at least 8 password characters.")
+                elif request(client, "POST", f"/auth/{flow}", json=payload) is not None:
+                    state[email_key] = email
+                    st.rerun()
+        return
+
+    st.caption(f"If eligible, {pending_email} will receive a code. Check your inbox and spam folder.")
+    with st.form(f"complete_{flow}", clear_on_submit=True):
+        code = st.text_input("Email code", autocomplete="one-time-code", max_chars=10).strip()
+        payload = {"email": pending_email, "code": code}
+        if recovery:
+            payload["password"] = st.text_input(
+                "New password", type="password", autocomplete="new-password", max_chars=72,
+                help="Use at least 8 characters.",
+            )
+            confirmation = st.text_input("Confirm new password", type="password", autocomplete="new-password", max_chars=72)
+        if st.form_submit_button("Reset password" if recovery else "Verify email", type="primary"):
+            if not code.isascii() or not code.isdigit() or len(code) < 6:
+                st.warning("Enter the numeric code from your email.")
+            elif recovery and (len(payload["password"]) < 8 or payload["password"] != confirmation):
+                st.warning("Enter matching passwords with at least 8 characters.")
+            elif request(client, "POST", "/auth/recovery/complete" if recovery else "/auth/confirm", json=payload) is not None:
+                state.pop(email_key, None)
+                st.success("Password updated. Choose Sign in to continue." if recovery else "Email verified. Choose Sign in to continue.")
+                return
+    if st.button("Start over or request a new code", key=f"restart_{flow}"):
+        state.pop(email_key, None)
+        st.rerun()
 
 
 def select_workspace(client: httpx.Client) -> tuple[str, str] | None:

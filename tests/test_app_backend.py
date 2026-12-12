@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableLambda
+from supabase_auth.errors import AuthApiError
 
 from support_copilot import api, worker
 from support_copilot.answers import ModelAnswer, answer_question
@@ -32,6 +33,17 @@ class ApiTests(unittest.TestCase):
     def test_oversize_multipart_is_rejected_before_reading_the_upload(self):
         response = self.client.post(f"{BASE}/documents", content=b"", headers={"Content-Length": "999999999"})
         self.assertEqual(response.status_code, 413)
+
+    def test_password_reset_requires_a_valid_recovery_code(self):
+        self.client.app.dependency_overrides[api.cloud_configured] = lambda: None
+        auth = MagicMock()
+        auth.verify_otp.side_effect = AuthApiError("Code expired", 403, "otp_expired")
+        payload = {"email": "test@example.com", "code": "123456", "password": "new-password"}
+        with patch.object(api, "budget"), patch.object(api, "public_client", return_value=MagicMock(auth=auth)):
+            response = self.client.post("/auth/recovery/complete", json=payload)
+        self.assertEqual(response.status_code, 400)
+        auth.verify_otp.assert_called_once_with({"email": payload["email"], "token": payload["code"], "type": "recovery"})
+        auth.update_user.assert_not_called()
 
     def test_cross_workspace_download_does_not_sign_storage_url(self):
         api.app.dependency_overrides[api.require_user] = lambda: api.User("user-id", MagicMock())
