@@ -11,7 +11,10 @@ from streamlit.errors import StreamlitSecretNotFoundError
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 PREVIEW_URL = "https://sanjayyalla.github.io/support-triage-copilot/"
 STYLES = Path(__file__).parent / "docs" / "workspace.css"
-EXAMPLES = ("Where can I download an invoice?", "How do I reset my password?")
+EXAMPLES = {
+    "Download an invoice": "Where can I download an invoice?",
+    "Reset a password": "How do I reset my password?",
+}
 SAMPLE_FILES = ("GS5001-IntroducingLibreOffice.pdf", "account.txt", "billing.txt", "members.txt")
 STATUS_LABELS = {
     "uploading": "Uploading",
@@ -304,7 +307,7 @@ def render_chat(
     generate = False
     with st.container(key="qa_controls"):
         with st.form("ask", clear_on_submit=True):
-            field, button = st.columns([4, 1], vertical_alignment="bottom")
+            field, button = st.columns([3, 1.25], vertical_alignment="bottom")
             question = field.text_input(
                 "Ask a support question", placeholder="Ask a support question across your documents…",
                 max_chars=1000, label_visibility="collapsed",
@@ -328,8 +331,8 @@ def render_chat(
         if not submitted:
             question = ""
         if documents is None:
-            for column, example in zip(st.columns(2), EXAMPLES, strict=True):
-                if column.button(example):
+            for column, (label, example) in zip(st.columns(2), EXAMPLES.items(), strict=True):
+                if column.button(label):
                     question = example
         if st.session_state.history and st.button("Clear conversation"):
             st.session_state.history = []

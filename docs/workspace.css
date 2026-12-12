@@ -39,6 +39,7 @@
   font-size: 13px;
   font-weight: 500;
   padding: 6px 12px;
+  text-decoration: none;
 }
 .topbar nav a:hover { background: var(--strip); }
 
@@ -184,4 +185,6 @@ body.preview { margin: 0; color: var(--ink-ui); font: 400 13px/1.45 var(--sans);
 @media (max-width: 680px) {
   .preview .search-row { flex-direction: column; }
   .preview .search-row input { flex-basis: 42px; }
+  .st-key-qa_controls [data-testid="stForm"] [data-testid="stHorizontalBlock"] { flex-direction: column; }
+  .st-key-qa_controls [data-testid="stForm"] [data-testid="stColumn"] { width: 100%; }
 }
