@@ -9,6 +9,8 @@ from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
+from support_copilot.conversation import REWRITE_PROMPT, SearchQuestion
+
 ANSWER_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
@@ -52,6 +54,7 @@ class SupportReply:
     answer: str
     citations: tuple[Citation, ...] = ()
     handoff: str | None = None
+    search_question: str | None = None
 
 
 def answer_question(
@@ -90,17 +93,26 @@ def answer_question(
     return SupportReply(answer=answer.answer.strip(), citations=citations)
 
 
-def create_answer_chain(user_api_key: str | None = None) -> Runnable | None:
+def create_gemini_model(user_api_key: str | None = None) -> ChatGoogleGenerativeAI | None:
     api_key = user_api_key or os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
     if not api_key:
         return None
-    model = ChatGoogleGenerativeAI(
+    return ChatGoogleGenerativeAI(
         model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         api_key=api_key,
         vertexai=False if user_api_key else None,
         temperature=0,
         timeout=30,
     )
+
+
+def create_answer_chain(model: ChatGoogleGenerativeAI) -> Runnable:
     return ANSWER_PROMPT | model.with_structured_output(
         ModelAnswer, method="json_schema", include_raw=True
+    )
+
+
+def create_query_chain(model: ChatGoogleGenerativeAI) -> Runnable:
+    return REWRITE_PROMPT | model.with_structured_output(
+        SearchQuestion, method="json_schema", include_raw=True,
     )

@@ -1,6 +1,7 @@
 import logging
 import os
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from re import fullmatch
@@ -20,7 +21,8 @@ from storage3.exceptions import StorageException
 from supabase import Client
 from supabase_auth.errors import AuthApiError, AuthRetryableError
 
-from support_copilot.answers import SupportReply, answer_question, create_answer_chain
+from support_copilot.answers import SupportReply, answer_question, create_answer_chain, create_gemini_model, create_query_chain
+from support_copilot.conversation import MEMORY_TURNS, QUESTION_LENGTH, ConversationTurn, contextual_search_question
 from support_copilot.supabase_store import (
     BUCKET_NAME, DOCUMENT_FIELDS, DOCUMENTS, document_for_user, public_client, rpc, search, service_client,
 )
@@ -70,11 +72,12 @@ class InviteRequest(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=QUESTION_LENGTH)]
     document_id: UUID | None = None
     mode: Literal["hybrid", "vector"] = "hybrid"
     generate: bool = False
     limit: int = Field(default=5, ge=1, le=10)
+    history: list[ConversationTurn] = Field(default_factory=list, max_length=MEMORY_TURNS)
 
 
 @dataclass
@@ -143,6 +146,8 @@ def validate_request_size(request: Request) -> JSONResponse | None:
     if not length.isascii() or not length.isdecimal() or len(length) > 10:
         return JSONResponse({"detail": "A valid Content-Length header is required."}, status_code=411)
     maximum = MAX_UPLOAD_BYTES + 65536 if upload_path else 16384
+    if path.endswith("/questions"):
+        maximum = 65536
     if int(length) > maximum:
         return JSONResponse({"detail": "The request body is too large."}, status_code=413)
     return None
@@ -395,18 +400,30 @@ def ask(
     budget(f"search:{user.id}", 60)
     if body.generate and gemini_api_key is not None and not fullmatch(r"[A-Za-z0-9_.-]{8,256}", gemini_api_key):
         raise HTTPException(422, "Enter a valid Gemini API key.")
-    matches = search(user.client, str(workspace_id), body.question,
-                     str(body.document_id) if body.document_id else None, body.mode, body.limit)
-    if not body.generate or not matches:
-        return answer_question(body.question, matches)
-    budget(f"generate:{user.id}", 8)
-    try:
-        chain = create_answer_chain(gemini_api_key)
-        if chain is None:
+    model = None
+    if body.generate:
+        budget(f"generate:{user.id}", 8)
+        with handle_gemini_errors():
+            model = create_gemini_model(gemini_api_key)
+        if model is None:
             raise HTTPException(503, "Add a Gemini API key in the sidebar, or turn off Gemini in Search options.")
-        return answer_question(body.question, matches, chain)
-    except HTTPException:
-        raise
+
+    with handle_gemini_errors():
+        rewrite = create_query_chain(model) if model is not None and body.history else None
+        query = contextual_search_question(body.question, body.history, rewrite)
+
+    matches = search(user.client, str(workspace_id), query,
+                     str(body.document_id) if body.document_id else None, body.mode, body.limit)
+    with handle_gemini_errors():
+        chain = create_answer_chain(model) if model is not None and matches else None
+        reply = answer_question(query, matches, chain)
+    return replace(reply, search_question=query)
+
+
+@contextmanager
+def handle_gemini_errors():
+    try:
+        yield
     except Exception as error:
         logger.warning("answer_error kind=%s", type(error).__name__)
         provider_error = error if isinstance(error, GeminiAPIError) else error.__cause__
@@ -427,8 +444,9 @@ def ask_demo(body: AskRequest, request: Request) -> SupportReply:
     if not client.table("support_workspaces").select("id").eq("id", workspace).eq("is_demo", True).limit(1).execute().data:
         raise HTTPException(404, "The sample demo is not enabled.")
     budget(f"demo:{client_fingerprint(request)}", 15)
-    matches = search(client, workspace, body.question, None, body.mode, min(body.limit, 5))
-    return answer_question(body.question, matches)
+    query = contextual_search_question(body.question, body.history)
+    matches = search(client, workspace, query, None, body.mode, min(body.limit, 5))
+    return replace(answer_question(query, matches), search_question=query)
 
 
 app.include_router(public)

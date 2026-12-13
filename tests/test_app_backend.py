@@ -10,6 +10,7 @@ from supabase_auth.errors import AuthApiError
 
 from support_copilot import api, worker
 from support_copilot.answers import ModelAnswer, answer_question
+from support_copilot.conversation import ConversationTurn, SearchQuestion, contextual_search_question
 
 WORKSPACE = UUID("11111111-1111-4111-8111-111111111111")
 DOCUMENT = UUID("22222222-2222-4222-8222-222222222222")
@@ -95,7 +96,8 @@ class ApiTests(unittest.TestCase):
         key = "test-key-not-a-credential"
         with patch.object(api, "workspace_role"), patch.object(api, "budget"), \
                 patch.object(api, "search", return_value=[passage]), \
-                patch.object(api, "create_answer_chain", side_effect=[answer_chain, None]) as chain:
+                patch.object(api, "create_gemini_model", side_effect=[MagicMock(), None]) as model, \
+                patch.object(api, "create_answer_chain", return_value=answer_chain) as chain:
             payload = {"question": "Where are invoices?", "generate": True}
             result = self.client.post(f"{BASE}/questions", json=payload, headers={"X-Gemini-API-Key": key})
             without_key = self.client.post(f"{BASE}/questions", json=payload)
@@ -105,7 +107,40 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(without_key.status_code, 503)
         self.assertEqual(invalid_key.status_code, 422)
         self.assertNotIn("invalid key", invalid_key.text)
-        self.assertEqual([call.args for call in chain.call_args_list], [(key,), (None,)])
+        self.assertEqual([call.args for call in model.call_args_list], [(key,), (None,)])
+        chain.assert_called_once()
+
+    def test_follow_up_rewrites_before_search_and_cites_the_new_results(self):
+        user = api.User("user-id", MagicMock())
+        api.app.dependency_overrides[api.require_user] = lambda: user
+        query = "Where do admins download invoices?"
+        rewrite = RunnableLambda(lambda _: {"parsed": SearchQuestion(question=query)})
+        model = MagicMock()
+        answer = MagicMock()
+        answer.invoke.return_value = {"parsed": ModelAnswer(answer="Open Invoice history.", source_ids=[1])}
+        passage = Document(page_content="Open Invoice history.", metadata={
+            "source": "current-billing.pdf", "page": 2, "document_id": str(DOCUMENT),
+        })
+        with patch.object(api, "workspace_role"), patch.object(api, "budget"), \
+                patch.object(api, "create_gemini_model", return_value=model), \
+                patch.object(api, "create_query_chain", return_value=rewrite), \
+                patch.object(api, "create_answer_chain", return_value=answer), \
+                patch.object(api, "search", return_value=[passage]) as search:
+            result = self.client.post(f"{BASE}/questions", json={
+                "question": "Where can they download them?",
+                "generate": True,
+                "history": [{"question": "Who can download invoices?", "answer": "Admins can download them."}],
+                "document_id": str(DOCUMENT),
+            })
+        self.assertEqual(result.status_code, 200)
+        search.assert_called_once_with(user.client, str(WORKSPACE), query, str(DOCUMENT), "hybrid", 5)
+        self.assertEqual(answer.invoke.call_args.args[0]["question"], query)
+        self.assertEqual(result.json()["citations"][0]["filename"], "current-billing.pdf")
+
+    def test_passage_search_carries_the_topic_only_for_a_follow_up(self):
+        history = [ConversationTurn(question="Who can download invoices?")]
+        self.assertIn("invoices", contextual_search_question("Where can they do that?", history))
+        self.assertEqual(contextual_search_question("How can I reset my password?", history), "How can I reset my password?")
 
 
 class WorkerTests(unittest.TestCase):

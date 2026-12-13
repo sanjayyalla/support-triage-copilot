@@ -88,6 +88,10 @@ In a signed-in Streamlit session, open **Gemini API key** in the sidebar and ent
 
 The key lives in the Streamlit session. **Remove Gemini key** or **Sign out** clears it. Generated answers send the question and matching excerpts to Google and use the key's quota. Self-hosted operators can optionally set `GOOGLE_API_KEY` as a default when a user supplies no key. The public sample search uses passage retrieval only.
 
+### Ask follow-up questions
+
+The app uses the last four turns in the current workspace conversation. With Gemini enabled, LangChain rewrites follow-ups into standalone queries before retrieval. Passage search also uses recent context for common references. Each turn retrieves fresh passages, and answer citations refer to those passages. Conversation history lives in the current Streamlit session. **Clear conversation**, switching workspaces, or signing out starts a fresh conversation.
+
 ### Public preview and hosting
 
 The [GitHub Pages preview](https://sanjayyalla.github.io/support-triage-copilot/) searches bundled excerpts in the browser and shows their sources. It works independently of Streamlit and Supabase. Share it alongside the [full app](https://support-triage-copilot.streamlit.app/) so viewers can see the demo while the free services are asleep.

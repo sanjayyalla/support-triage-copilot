@@ -9,6 +9,8 @@ import httpx
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
+from support_copilot.conversation import MEMORY_ANSWER_LENGTH, MEMORY_TURNS, QUESTION_LENGTH
+
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 PREVIEW_URL = "https://sanjayyalla.github.io/support-triage-copilot/"
 STYLES = Path(__file__).parent / "docs" / "workspace.css"
@@ -343,8 +345,8 @@ def render_chat(
         with st.form("ask", clear_on_submit=True):
             field, button = st.columns([3, 1.25], vertical_alignment="bottom")
             question = field.text_input(
-                "Ask a support question", placeholder="Ask a support question across your documents…",
-                max_chars=1000, label_visibility="collapsed",
+                "Ask a support question", placeholder="Ask a question or follow up…",
+                max_chars=QUESTION_LENGTH, label_visibility="collapsed",
             ).strip()
             submitted = button.form_submit_button("Ask copilot", type="primary", width="stretch")
         mode = st.radio(
@@ -360,7 +362,7 @@ def render_chat(
                 )
                 generate = st.toggle(
                     "Generate an answer with Gemini",
-                    help="Uses the Gemini key set in the sidebar. Sends your question and matching excerpts to Google.",
+                    help="Sends recent turns to Google to interpret follow-ups, then sends the resolved question and matching excerpts for the answer.",
                 )
         if not submitted:
             question = ""
@@ -375,19 +377,31 @@ def render_chat(
         if question:
             key = st.session_state.get("gemini_api_key") if generate else None
             headers = {"X-Gemini-API-Key": key} if key else None
+            history = [
+                {
+                    "question": previous_question,
+                    "search_question": reply.get("search_question") or "",
+                    "answer": reply["answer"][:MEMORY_ANSWER_LENGTH] if reply.get("generated") else "",
+                }
+                for previous_question, reply in st.session_state.history[-MEMORY_TURNS:]
+            ]
             with st.spinner("Searching documents…"):
                 answer = request(
                     client, "POST", path,
                     headers=headers,
-                    json={"question": question, "mode": mode, "generate": generate, "document_id": selected},
+                    json={"question": question, "mode": mode, "generate": generate,
+                          "document_id": selected, "history": history},
                 )
             if answer is not None:
-                st.session_state.history.append((question, answer.json()))
+                reply = answer.json()
+                reply["generated"] = generate and bool(reply["citations"])
+                st.session_state.history.append((question, reply))
         if not st.session_state.history and not question:
             st.caption("Ask a question to see matching passages and their sources.")
-        for previous_question, reply in reversed(st.session_state.history):
-            with st.container(border=True):
+        for previous_question, reply in st.session_state.history:
+            with st.chat_message("user"):
                 st.text(previous_question)
+            with st.chat_message("assistant"):
                 display_reply(reply)
 
 
