@@ -3,6 +3,7 @@ import time
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
+from re import fullmatch
 
 import httpx
 import streamlit as st
@@ -43,6 +44,12 @@ def api_url() -> str:
         return DEFAULT_API_URL
 
 
+def clear_account_session() -> None:
+    st.session_state.session = None
+    st.session_state.history = []
+    st.session_state.pop("gemini_api_key", None)
+
+
 def request(
     client: httpx.Client, method: str, path: str, **kwargs
 ) -> httpx.Response | None:
@@ -62,8 +69,7 @@ def request(
             else f"Request failed ({error.response.status_code})."
         )
         if error.response.status_code == 401 and st.session_state.session:
-            st.session_state.session = None
-            st.session_state.history = []
+            clear_account_session()
             st.rerun()
     except httpx.RequestError:
         st.error("Couldn't reach the API. Check that it is running and try again.")
@@ -75,10 +81,6 @@ def render_account(client: httpx.Client) -> bool:
     with st.sidebar:
         st.header("Workspace")
         if state.session:
-            if st.button("Sign out"):
-                state.session = None
-                state.history = []
-                st.rerun()
             expiry = state.session.get("expires_at")
             if expiry and expiry - time.time() < 60:
                 refreshed = request(
@@ -92,6 +94,18 @@ def render_account(client: httpx.Client) -> bool:
                 if refreshed is None:
                     return False
                 state.session = refreshed.json()
+            with st.container(border=True):
+                st.caption(":material/account_circle: Signed in")
+                name = state.session.get("display_name")
+                email = state.session.get("email")
+                if name:
+                    st.text(name)
+                if email and email != name:
+                    st.text(email)
+                if st.button("Sign out"):
+                    clear_account_session()
+                    st.rerun()
+            render_gemini_settings()
             client.headers["Authorization"] = f"Bearer {state.session['access_token']}"
             return True
 
@@ -113,10 +127,29 @@ def render_account(client: httpx.Client) -> bool:
                 "/auth/login",
                 json={"email": email, "password": password},
             ):
+                clear_account_session()
                 state.session = response.json()
-                state.history = []
                 st.rerun()
         return False
+
+
+def render_gemini_settings() -> None:
+    state = st.session_state
+    with st.expander("Gemini API key", icon=":material/key:"):
+        with st.form("gemini_key", clear_on_submit=True):
+            key = st.text_input("Google AI Studio API key", type="password", autocomplete="off", max_chars=256).strip()
+            if st.form_submit_button("Use for this session"):
+                if fullmatch(r"[A-Za-z0-9_.-]{8,256}", key):
+                    state.gemini_api_key = key
+                else:
+                    st.warning("Enter a valid Gemini API key.")
+        if state.get("gemini_api_key"):
+            if st.button("Remove Gemini key"):
+                state.pop("gemini_api_key", None)
+                st.rerun()
+            st.caption("Your key is set for this session.")
+        else:
+            st.caption("Add your key to generate answers with Gemini.")
 
 
 def render_email_flow(client: httpx.Client, *, recovery: bool) -> None:
@@ -129,6 +162,7 @@ def render_email_flow(client: httpx.Client, *, recovery: bool) -> None:
             email = st.text_input("Email", autocomplete="email", max_chars=254).strip()
             payload = {"email": email}
             if not recovery:
+                payload["display_name"] = st.text_input("Display name (optional)", max_chars=80).strip()
                 payload["password"] = st.text_input(
                     "Password", type="password", autocomplete="new-password", max_chars=72,
                     help="Use at least 8 characters.",
@@ -326,7 +360,7 @@ def render_chat(
                 )
                 generate = st.toggle(
                     "Generate an answer with Gemini",
-                    help="Sends your question and matching excerpts to Gemini.",
+                    help="Uses the Gemini key set in the sidebar. Sends your question and matching excerpts to Google.",
                 )
         if not submitted:
             question = ""
@@ -339,9 +373,12 @@ def render_chat(
 
     with st.container(key="qa_body"):
         if question:
+            key = st.session_state.get("gemini_api_key") if generate else None
+            headers = {"X-Gemini-API-Key": key} if key else None
             with st.spinner("Searching documents…"):
                 answer = request(
                     client, "POST", path,
+                    headers=headers,
                     json={"question": question, "mode": mode, "generate": generate, "document_id": selected},
                 )
             if answer is not None:

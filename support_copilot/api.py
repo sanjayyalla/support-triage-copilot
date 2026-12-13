@@ -3,15 +3,17 @@ import os
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from re import fullmatch
 from secrets import token_urlsafe
 from time import perf_counter
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.genai.errors import APIError as GeminiAPIError
 from postgrest.exceptions import APIError
 from pydantic import BaseModel, Field, StringConstraints
 from storage3.exceptions import StorageException
@@ -44,6 +46,7 @@ class EmailRequest(BaseModel):
 
 class SignUpRequest(EmailRequest):
     password: NewPassword
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
 
 
 class ConfirmEmailRequest(EmailRequest):
@@ -201,8 +204,15 @@ def ready() -> dict:
 def session_tokens(session) -> dict:
     if session is None:
         raise HTTPException(401, "Sign-in failed or expired.")
-    return {"access_token": session.access_token, "refresh_token": session.refresh_token,
-            "expires_at": session.expires_at}
+    metadata = session.user.user_metadata or {}
+    name = metadata.get("display_name") or metadata.get("full_name") or metadata.get("name")
+    return {
+        "access_token": session.access_token,
+        "refresh_token": session.refresh_token,
+        "expires_at": session.expires_at,
+        "email": session.user.email,
+        "display_name": name.strip()[:80] if isinstance(name, str) else "",
+    }
 
 
 @public.post("/auth/login")
@@ -215,7 +225,10 @@ def login(body: LoginRequest, request: Request) -> dict:
 def sign_up(body: SignUpRequest, request: Request) -> Response:
     email_auth_budget("signup", request, body.email, 3)
     try:
-        public_client().auth.sign_up(body.model_dump())
+        credentials = {"email": body.email, "password": body.password}
+        if body.display_name:
+            credentials["options"] = {"data": {"display_name": body.display_name}}
+        public_client().auth.sign_up(credentials)
     except AuthApiError as error:
         if error.code == "signup_disabled":
             raise HTTPException(403, "New account registration is currently closed.") from error
@@ -372,26 +385,37 @@ def retry_document(workspace_id: UUID, document_id: UUID, user: CurrentUser) -> 
 
 
 @router.post("/workspaces/{workspace_id}/questions", response_model=SupportReply)
-def ask(workspace_id: UUID, body: AskRequest, user: CurrentUser) -> SupportReply:
+def ask(
+    workspace_id: UUID, body: AskRequest, user: CurrentUser,
+    gemini_api_key: Annotated[str | None, Header(alias="X-Gemini-API-Key")] = None,
+) -> SupportReply:
     workspace_role(user, workspace_id)
     if body.document_id and not document_for_user(user.client, str(workspace_id), str(body.document_id), "id"):
         raise HTTPException(404, NO_ACCESS)
     budget(f"search:{user.id}", 60)
-    chain = None
-    if body.generate:
-        budget(f"generate:{user.id}", 8)
-        chain = create_answer_chain()
-        if chain is None:
-            raise HTTPException(503, "Configure a Gemini API key or use search mode.")
+    if body.generate and gemini_api_key is not None and not fullmatch(r"[A-Za-z0-9_.-]{8,256}", gemini_api_key):
+        raise HTTPException(422, "Enter a valid Gemini API key.")
     matches = search(user.client, str(workspace_id), body.question,
                      str(body.document_id) if body.document_id else None, body.mode, body.limit)
-    if chain is None:
+    if not body.generate or not matches:
         return answer_question(body.question, matches)
+    budget(f"generate:{user.id}", 8)
     try:
+        chain = create_answer_chain(gemini_api_key)
+        if chain is None:
+            raise HTTPException(503, "Add a Gemini API key in the sidebar, or turn off Gemini in Search options.")
         return answer_question(body.question, matches, chain)
+    except HTTPException:
+        raise
     except Exception as error:
         logger.warning("answer_error kind=%s", type(error).__name__)
-        raise HTTPException(502, "Gemini could not answer. Try again or use search mode.") from error
+        provider_error = error if isinstance(error, GeminiAPIError) else error.__cause__
+        if isinstance(provider_error, GeminiAPIError):
+            if provider_error.code in (400, 401, 403):
+                raise HTTPException(422, "Gemini rejected the request. Check your API key and its Gemini API access.") from None
+            if provider_error.code == 429:
+                raise HTTPException(429, "The Gemini key reached its usage limit. Try later or use passage search.") from None
+        raise HTTPException(502, "Gemini could not answer. Try again or use passage search.") from None
 
 
 @public.post("/demo/questions", response_model=SupportReply)

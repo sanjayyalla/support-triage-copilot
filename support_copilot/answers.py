@@ -90,13 +90,14 @@ def answer_question(
     return SupportReply(answer=answer.answer.strip(), citations=citations)
 
 
-def create_answer_chain() -> Runnable | None:
-    api_key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+def create_answer_chain(user_api_key: str | None = None) -> Runnable | None:
+    api_key = user_api_key or os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
     if not api_key:
         return None
     model = ChatGoogleGenerativeAI(
         model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         api_key=api_key,
+        vertexai=False if user_api_key else None,
         temperature=0,
         timeout=30,
     )

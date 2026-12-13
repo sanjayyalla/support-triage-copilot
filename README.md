@@ -21,7 +21,7 @@ flowchart LR
 
 1. Create a project on the Supabase Free plan. Apply the [library migration](migrations/001_document_library.sql), then the [retention migration](migrations/002_document_retention.sql) in its SQL Editor. For a project that already has the current library schema, apply only the retention migration.
 2. Configure the [email authentication settings](#configure-sign-up-and-password-reset) for self-service accounts. For an invite-only pilot, disable public sign-ups and create confirmed accounts under **Authentication → Users**. Workspace owners can share one-use workspace invitations with confirmed users.
-3. Copy `.env.example` to `.env`. Set the project URL, publishable key, and server-side secret key. For generated answers, also set `GOOGLE_API_KEY`. The UI needs only `COPILOT_API_URL`. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+3. Copy `.env.example` to `.env`. Set the project URL, publishable key, and server-side secret key. The UI needs only `COPILOT_API_URL`. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
 4. Start the app, sign in, and create a workspace. Upload one of the sample files in `knowledge_base/`. Wait for the worker to process it, then refresh document status. When it is **Ready**, ask a question and open **View sources**.
 
 ```powershell
@@ -81,6 +81,12 @@ Set `DEMO_WORKSPACE_ID` to that ID on the API server and restart it. The guest e
 ### Document retention
 
 New private uploads expire seven days after upload. Expired documents disappear from the library and search. The worker checks for expired documents about once per minute while running, removes originals from Supabase Storage, and deletes the metadata and indexed passages. If the worker is asleep, it picks up cleanup when it resumes. Existing uploads and public sample documents keep their original retention.
+
+### Use Gemini with your own key
+
+In a signed-in Streamlit session, open **Gemini API key** in the sidebar and enter a key from [Google AI Studio](https://aistudio.google.com/apikey). In your private workspace, open **Search options** and switch on **Generate an answer with Gemini**. Search retrieves matching passages, then Gemini uses those passages to write a cited answer.
+
+The key lives in the Streamlit session. **Remove Gemini key** or **Sign out** clears it. Generated answers send the question and matching excerpts to Google and use the key's quota. Self-hosted operators can optionally set `GOOGLE_API_KEY` as a default when a user supplies no key. The public sample search uses passage retrieval only.
 
 ### Public preview and hosting
 

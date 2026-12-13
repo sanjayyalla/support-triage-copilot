@@ -81,10 +81,31 @@ class ApiTests(unittest.TestCase):
                 patch.object(api, "search", return_value=[match]) as search, patch.object(api, "create_answer_chain") as chain:
             response = self.client.post("/demo/questions", json={
                 "question": "Where are invoices?", "generate": True, "document_id": str(DOCUMENT), "limit": 10,
-            })
+            }, headers={"X-Gemini-API-Key": "test-key-not-a-credential"})
         self.assertEqual(response.status_code, 200, response.text)
         search.assert_called_once_with(service, str(WORKSPACE), "Where are invoices?", None, "hybrid", 5)
         chain.assert_not_called()
+
+    def test_private_gemini_key_is_scoped_to_the_request(self):
+        api.app.dependency_overrides[api.require_user] = lambda: api.User("user-id", MagicMock())
+        passage = Document(page_content="Invoices live under Billing.", metadata={
+            "source": "billing.txt", "page": None, "document_id": str(DOCUMENT),
+        })
+        answer_chain = RunnableLambda(lambda _: {"parsed": ModelAnswer(answer="Open Billing.", source_ids=[1])})
+        key = "test-key-not-a-credential"
+        with patch.object(api, "workspace_role"), patch.object(api, "budget"), \
+                patch.object(api, "search", return_value=[passage]), \
+                patch.object(api, "create_answer_chain", side_effect=[answer_chain, None]) as chain:
+            payload = {"question": "Where are invoices?", "generate": True}
+            result = self.client.post(f"{BASE}/questions", json=payload, headers={"X-Gemini-API-Key": key})
+            without_key = self.client.post(f"{BASE}/questions", json=payload)
+            invalid_key = self.client.post(f"{BASE}/questions", json=payload, headers={"X-Gemini-API-Key": "invalid key"})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["citations"][0]["filename"], "billing.txt")
+        self.assertEqual(without_key.status_code, 503)
+        self.assertEqual(invalid_key.status_code, 422)
+        self.assertNotIn("invalid key", invalid_key.text)
+        self.assertEqual([call.args for call in chain.call_args_list], [(key,), (None,)])
 
 
 class WorkerTests(unittest.TestCase):
