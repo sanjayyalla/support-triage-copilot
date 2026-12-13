@@ -6,11 +6,12 @@ from hashlib import sha256
 from pathlib import Path
 from re import fullmatch
 from secrets import token_urlsafe
-from time import perf_counter
+from time import perf_counter, time
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,6 +24,7 @@ from supabase_auth.errors import AuthApiError, AuthRetryableError
 
 from support_copilot.answers import SupportReply, answer_question, create_answer_chain, create_gemini_model, create_query_chain
 from support_copilot.conversation import MEMORY_TURNS, QUESTION_LENGTH, ConversationTurn, contextual_search_question
+from support_copilot.session_ticket import open_session, seal_session
 from support_copilot.supabase_store import (
     BUCKET_NAME, DOCUMENT_FIELDS, DOCUMENTS, document_for_user, public_client, rpc, search, service_client,
 )
@@ -61,6 +63,10 @@ class ResetPasswordRequest(ConfirmEmailRequest):
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=4096)
+
+
+class RestoreSessionRequest(BaseModel):
+    ticket: str
 
 
 class WorkspaceRequest(BaseModel):
@@ -211,13 +217,14 @@ def session_tokens(session) -> dict:
         raise HTTPException(401, "Sign-in failed or expired.")
     metadata = session.user.user_metadata or {}
     name = metadata.get("display_name") or metadata.get("full_name") or metadata.get("name")
-    return {
+    tokens = {
         "access_token": session.access_token,
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
         "email": session.user.email,
         "display_name": name.strip()[:80] if isinstance(name, str) else "",
     }
+    return {**tokens, "browser_session": seal_session(tokens)}
 
 
 @public.post("/auth/login")
@@ -284,6 +291,19 @@ def reset_password(body: ResetPasswordRequest, request: Request) -> Response:
 def refresh(body: RefreshRequest, request: Request) -> dict:
     budget(f"refresh:{client_fingerprint(request)}", 30)
     return session_tokens(public_client().auth.refresh_session(body.refresh_token).session)
+
+
+@public.post("/auth/restore")
+def restore_session(body: RestoreSessionRequest, request: Request) -> dict:
+    budget(f"auth:restore:{client_fingerprint(request)}", 120)
+    try:
+        tokens = open_session(body.ticket)
+    except InvalidToken:
+        raise HTTPException(401, "Session expired. Sign in again.") from None
+
+    if (tokens.get("expires_at") or 0) > time() + 60:
+        return {**tokens, "browser_session": body.ticket}
+    return session_tokens(public_client().auth.refresh_session(tokens["refresh_token"]).session)
 
 
 @router.get("/workspaces")

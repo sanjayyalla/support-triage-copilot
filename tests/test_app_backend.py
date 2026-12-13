@@ -1,5 +1,6 @@
 import os
 import unittest
+from time import time
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from supabase_auth.errors import AuthApiError
 from support_copilot import api, worker
 from support_copilot.answers import ModelAnswer, answer_question
 from support_copilot.conversation import ConversationTurn, SearchQuestion, contextual_search_question
+from support_copilot.session_ticket import seal_session
 
 WORKSPACE = UUID("11111111-1111-4111-8111-111111111111")
 DOCUMENT = UUID("22222222-2222-4222-8222-222222222222")
@@ -45,6 +47,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         auth.verify_otp.assert_called_once_with({"email": payload["email"], "token": payload["code"], "type": "recovery"})
         auth.update_user.assert_not_called()
+
+    def test_restore_checks_ticket_and_only_refreshes_an_expiring_session(self):
+        self.client.app.dependency_overrides[api.cloud_configured] = lambda: None
+        tokens = {"access_token": "access", "refresh_token": "refresh", "expires_at": time() + 600}
+        with patch.dict(os.environ, {"SUPABASE_SECRET_KEY": "test-secret"}), \
+                patch.object(api, "budget"), patch.object(api, "public_client") as client, \
+                patch.object(api, "session_tokens", return_value={"browser_session": "rotated"}):
+            ticket = seal_session(tokens)
+            restored = self.client.post("/auth/restore", json={"ticket": ticket})
+            self.assertEqual(restored.json(), {**tokens, "browser_session": ticket})
+            self.assertFalse(client.called)
+            expired = seal_session({**tokens, "expires_at": time() - 1})
+            refreshed = self.client.post("/auth/restore", json={"ticket": expired})
+            self.assertEqual(refreshed.json(), {"browser_session": "rotated"})
+            client.return_value.auth.refresh_session.assert_called_once_with("refresh")
+            rejected = self.client.post("/auth/restore", json={"ticket": "invalid"})
+            self.assertEqual(rejected.status_code, 401)
 
     def test_cross_workspace_download_does_not_sign_storage_url(self):
         api.app.dependency_overrides[api.require_user] = lambda: api.User("user-id", MagicMock())

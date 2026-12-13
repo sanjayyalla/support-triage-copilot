@@ -10,6 +10,7 @@ import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from support_copilot.conversation import MEMORY_ANSWER_LENGTH, MEMORY_TURNS, QUESTION_LENGTH
+from support_copilot.session_storage import read_browser_session, write_browser_session
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 PREVIEW_URL = "https://sanjayyalla.github.io/support-triage-copilot/"
@@ -50,6 +51,7 @@ def clear_account_session() -> None:
     st.session_state.session = None
     st.session_state.history = []
     st.session_state.pop("gemini_api_key", None)
+    write_browser_session("")
 
 
 def request(
@@ -70,12 +72,29 @@ def request(
             if isinstance(detail, str)
             else f"Request failed ({error.response.status_code})."
         )
-        if error.response.status_code == 401 and st.session_state.session:
+        if error.response.status_code == 401 and (st.session_state.session or path == "/auth/restore"):
             clear_account_session()
             st.rerun()
     except httpx.RequestError:
         st.error("Couldn't reach the API. Check that it is running and try again.")
     return None
+
+
+def restore_browser_account(client: httpx.Client) -> bool:
+    state = st.session_state
+    stored = read_browser_session()
+    if stored is None:
+        return state.get("browser_session_checked", False) and "browser_session_write" not in state
+    if not state.get("browser_session_checked"):
+        state.browser_session_checked = True
+        if not state.session and stored["ticket"]:
+            restored = request(client, "POST", "/auth/restore", json={"ticket": stored["ticket"]})
+            if restored is not None:
+                state.session = restored.json()
+                if state.session["browser_session"] != stored["ticket"]:
+                    write_browser_session(state.session["browser_session"])
+                    st.rerun()
+    return True
 
 
 def render_account(client: httpx.Client) -> bool:
@@ -96,6 +115,9 @@ def render_account(client: httpx.Client) -> bool:
                 if refreshed is None:
                     return False
                 state.session = refreshed.json()
+                if ticket := state.session.get("browser_session"):
+                    write_browser_session(ticket)
+                    st.rerun()
             with st.container(border=True):
                 st.caption(":material/account_circle: Signed in")
                 name = state.session.get("display_name")
@@ -131,6 +153,8 @@ def render_account(client: httpx.Client) -> bool:
             ):
                 clear_account_session()
                 state.session = response.json()
+                if ticket := state.session.get("browser_session"):
+                    write_browser_session(ticket)
                 st.rerun()
         return False
 
@@ -423,6 +447,9 @@ def main(api_base_url: str | None = None) -> None:
     st.session_state.setdefault("session", None)
 
     with httpx.Client(base_url=api_base_url or api_url(), timeout=90) as client:
+        if not restore_browser_account(client):
+            st.caption("Restoring your session…")
+            return
         signed_in = render_account(client)
         workspace = select_workspace(client) if signed_in else None
         if signed_in and workspace is None:
