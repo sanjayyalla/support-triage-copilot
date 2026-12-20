@@ -77,8 +77,23 @@
 
 .st-key-qa_body, .preview .qa-body { padding: 24px; }
 .st-key-library_body, .preview .library-body { padding: 20px 24px 24px; }
+.st-key-qa_body [data-testid="stChatMessageContent"] { min-width: 0; }
+.st-key-qa_body [data-testid="stText"] { overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-key-qa_controls [data-testid="stForm"] { border: 0; padding: 0; }
 .st-key-qa_controls [data-testid="stFormSubmitButton"] button { min-height: 42px; }
+.st-key-qa_controls { container: question-controls / inline-size; }
+
+@container question-controls (max-width: 370px) {
+  .st-key-qa_controls [data-testid="stForm"] [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .st-key-qa_controls [data-testid="stForm"] [data-testid="stColumn"] {
+    min-width: 0;
+    width: 100%;
+  }
+}
 .st-key-library_body [data-testid="stFileUploaderDropzone"] {
   border: 1px dashed var(--border);
   background: #fafafa;
@@ -174,17 +189,48 @@ body.preview { margin: 0; color: var(--ink-ui); font: 400 13px/1.45 var(--sans);
 @media (max-width: 960px) {
   .preview .workspace { grid-template-columns: 1fr; padding: 20px; }
   .topbar, .stMainBlockContainer { padding-inline: 20px; }
-  .st-key-workspace [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
-  .st-key-workspace > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
-  .st-key-workspace > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
-    flex: 1 1 100%;
-    min-width: 0;
-    width: 100%;
+  .st-key-workspace > div > [data-testid="stHorizontalBlock"],
+  .st-key-workspace > [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
   }
+  .st-key-workspace > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  .st-key-workspace > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] { width: 100%; }
 }
+
 @media (max-width: 680px) {
-  .preview .search-row { flex-direction: column; }
-  .preview .search-row input { flex-basis: 42px; }
-  .st-key-qa_controls [data-testid="stForm"] [data-testid="stHorizontalBlock"] { flex-direction: column; }
-  .st-key-qa_controls [data-testid="stForm"] [data-testid="stColumn"] { width: 100%; }
+  .preview .workspace { padding: 16px 14px 36px; gap: 16px; }
+  .topbar, .stMainBlockContainer { padding-inline: 14px; }
+  .stMainBlockContainer { padding-top: 3.5rem; }
+  .topbar { gap: 10px; padding-block: 10px 12px; }
+  .topbar a.brand { display: inline-flex; align-items: center; min-height: 44px; }
+  .topbar nav {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .topbar nav a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    text-align: center;
+    padding: 8px 6px;
+    font-size: 12.5px;
+  }
+  .card-title, .st-key-qa h2, .st-key-library h2 { font-size: 22px; line-height: 26px; }
+  .st-key-qa_title, .st-key-library_title, .preview .card-header,
+  .st-key-qa_controls, .st-key-qa_body, .st-key-library_body,
+  .preview .qa-controls, .preview .qa-body, .preview .library-body { padding: 16px; }
+  .preview .search-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .preview .search-row input, .st-key-qa_controls input { font-size: 16px; }
+  .preview .search-row input, .preview .btn-primary, .preview .quick-prompts button,
+  .st-key-qa_controls button, .st-key-library_body button,
+  [data-testid="stExpandSidebarButton"] button { min-height: 44px; }
+  .preview .search-row input, .preview .search-row .btn-primary,
+  .st-key-qa_controls [data-testid="stFormSubmitButton"] button { min-height: 46px; }
 }

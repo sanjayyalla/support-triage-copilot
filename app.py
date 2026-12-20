@@ -441,7 +441,9 @@ def main(api_base_url: str | None = None) -> None:
     st.html(
         '<header class="topbar"><a class="brand" href="#qa">Support Triage Copilot</a>'
         '<nav aria-label="Workspace navigation"><a href="#qa">Q&amp;A</a>'
-        '<a href="#document-library">Document library</a></nav></header>'
+        '<a href="#document-library">Document library</a>'
+        f'<a href="{PREVIEW_URL}" target="_blank" rel="noopener noreferrer">Sample preview</a>'
+        '</nav></header>'
     )
     st.session_state.setdefault("history", [])
     st.session_state.setdefault("session", None)
@@ -475,7 +477,6 @@ def main(api_base_url: str | None = None) -> None:
                         st.caption("Public samples")
                         for filename in SAMPLE_FILES:
                             render_file_row(filename, "Permanent")
-                        st.link_button("Open lightweight preview", PREVIEW_URL)
             with chat, st.container(key="qa", border=True):
                 render_chat(client, f"{base}/questions", documents)
 
